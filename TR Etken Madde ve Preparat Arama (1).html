@@ -1,0 +1,636 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>TR Etken Madde → Preparat Arama</title>
+    <!-- Tailwind CSS -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <!-- Inter Font -->
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+    <style>
+        /* Sade siyah-beyaz monokrom tema */
+        body {
+            font-family: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
+            background-color: #ffffff;
+            color: #000000;
+            -webkit-font-smoothing: antialiased;
+        }
+        .mono-border {
+            border: 1.5px solid #000000;
+        }
+        .fade-in {
+            animation: fadeIn 0.2s ease-out;
+        }
+        @keyframes fadeIn {
+            from { opacity: 0; transform: translateY(4px); }
+            to { opacity: 1; transform: translateY(0); }
+        }
+    </style>
+</head>
+<body class="min-h-screen flex flex-col bg-white text-black">
+
+    <!-- Üst Başlık -->
+    <header class="w-full border-b border-black">
+        <div class="max-w-3xl mx-auto px-4 sm:px-6 py-5 flex items-center justify-between">
+            <div>
+                <h1 class="text-xl sm:text-2xl font-bold tracking-tight">Etken Madde → Preparat</h1>
+                <p class="text-xs sm:text-sm text-neutral-600 mt-0.5">Türkiye'de ruhsatlı ticari ilaç adları, özellikleri ve yan etkileri</p>
+            </div>
+            <span class="text-xs font-semibold border border-black px-2.5 py-1 rounded">TR</span>
+        </div>
+    </header>
+
+    <!-- Ana İçerik -->
+    <main class="flex-1 w-full max-w-3xl mx-auto px-4 sm:px-6 py-8 sm:py-12">
+
+        <!-- Arama Formu -->
+        <section aria-label="Etken Madde Arama">
+            <form id="searchForm" class="flex flex-col sm:flex-row gap-3">
+                <div class="relative flex-1">
+                    <label for="searchInput" class="sr-only">Etken madde adı</label>
+                    <input
+                        type="text"
+                        id="searchInput"
+                        placeholder="Etken madde yazın (örn: parasetamol, digoksin, amoksisilin)"
+                        autocomplete="off"
+                        class="w-full px-4 py-3.5 text-base bg-white text-black mono-border rounded-lg focus:outline-none focus:ring-2 focus:ring-black focus:ring-offset-1 placeholder:text-neutral-400"
+                    >
+                </div>
+                <button
+                    type="submit"
+                    id="searchBtn"
+                    class="px-7 py-3.5 bg-black text-white text-base font-semibold rounded-lg hover:bg-neutral-800 active:bg-neutral-900 transition-colors cursor-pointer shrink-0"
+                >
+                    Ara
+                </button>
+            </form>
+
+            <!-- En Son Aratılanlar -->
+            <div id="recentSection" class="mt-4 flex flex-wrap items-center gap-2">
+                <span class="text-xs font-medium text-neutral-500 mr-1">Son arananlar:</span>
+                <div id="recentSearches" class="flex flex-wrap items-center gap-2"></div>
+            </div>
+            <p id="dbCountInfo" class="text-[11px] text-neutral-500 mt-3"></p>
+        </section>
+
+        <!-- Durum Mesajı / Hata Kutusu -->
+        <div id="statusArea" class="mt-6 hidden"></div>
+
+        <!-- Sonuç Alanı -->
+        <section id="resultsArea" class="mt-8 space-y-6">
+            <div class="border border-dashed border-neutral-300 rounded-lg p-8 text-center">
+                <p class="text-sm font-medium text-neutral-800">Aramak istediğiniz etken maddeyi yukarıya yazın.</p>
+                <p class="text-xs text-neutral-500 mt-2">Yazım hatası yapsanız bile en yakın etken madde otomatik olarak aranır (örn: parsetmol → Parasetamol).</p>
+            </div>
+        </section>
+
+    </main>
+
+    <!-- Alt Bilgi -->
+    <footer class="w-full border-t border-neutral-200 mt-auto">
+        <div class="max-w-3xl mx-auto px-4 sm:px-6 py-5 text-xs text-neutral-500 flex flex-col sm:flex-row justify-between gap-2">
+            <span>Bilgilendirme amaçlıdır. Reçete ve kullanım için doktorunuza veya eczacınıza danışın.</span>
+            <span>TR İlaç Arama Aracı</span>
+        </div>
+    </footer>
+
+    <script>
+        /**
+         * Türkçe karakterleri ve büyük/küçük harf farklarını normalize eder.
+         */
+        function normalizeText(text) {
+            return String(text || "")
+                .toLocaleLowerCase("tr-TR")
+                .replace(/ı/g, "i")
+                .replace(/İ/g, "i")
+                .replace(/ğ/g, "g")
+                .replace(/ü/g, "u")
+                .replace(/ş/g, "s")
+                .replace(/ö/g, "o")
+                .replace(/ç/g, "c")
+                .replace(/[^a-z0-9\s-]/g, "")
+                .trim();
+        }
+
+        /**
+         * HTML özel karakterlerini güvenli hale getirir.
+         */
+        function escapeHtml(str) {
+            return String(str || "")
+                .replace(/&/g, "&amp;")
+                .replace(/</g, "&lt;")
+                .replace(/>/g, "&gt;")
+                .replace(/"/g, "&quot;")
+                .replace(/'/g, "&#39;");
+        }
+
+        /**
+         * Türkiye'deki yaygın etken maddeler ve KVS farmakoloji PDF'indeki temel maddeler.
+         */
+        const TR_DRUG_DATABASE = [
+            // Sık kullanılan genel ilaç grupları
+            { ingredient: "Parasetamol", aliases: ["acetaminophen", "asetaminofen", "parsetmol"], group: "Analjezik / Antipiretik", preparations: [{ name: "Parol", forms: "500 mg Tablet, Süspansiyon, Flakon" }, { name: "Minoset", forms: "500 mg Tablet" }, { name: "Tylol", forms: "500 mg Tablet, Süspansiyon" }, { name: "Calpol", forms: "120 mg / 250 mg Süspansiyon" }, { name: "Vermidon", forms: "500 mg Tablet" }, { name: "Setamol", forms: "500 mg Tablet" }] },
+            { ingredient: "İbuprofen", aliases: ["ibuprofen"], group: "NSAİİ", preparations: [{ name: "Nurofen", forms: "200 mg / 400 mg Tablet, Şurup" }, { name: "Brufen", forms: "400 mg / 600 mg Tablet" }, { name: "İbufen", forms: "100 mg/5 ml Şurup" }, { name: "Dolven", forms: "100 mg/5 ml Şurup" }, { name: "Suprafen", forms: "400 mg / 600 mg Draje" }] },
+            { ingredient: "Deksketoprofen", aliases: ["dexketoprofen"], group: "NSAİİ", preparations: [{ name: "Arveles", forms: "25 mg Film Tablet, Ampul" }, { name: "Majezik Duo", forms: "25 mg (kombine)" }, { name: "Dexday", forms: "50 mg Efervesan Tablet" }, { name: "Dexfull", forms: "25 mg Tablet" }] },
+            { ingredient: "Diklofenak", aliases: ["diclofenac"], group: "NSAİİ", preparations: [{ name: "Voltaren", forms: "50 mg / 75 mg / 100 mg, Ampul, Jel" }, { name: "Cataflam", forms: "50 mg Draje" }, { name: "Dikloron", forms: "50 mg / 75 mg, Jel, Ampul" }] },
+            { ingredient: "Naproksen", aliases: ["naproxen"], group: "NSAİİ", preparations: [{ name: "Apranax", forms: "275 mg / 550 mg Tablet" }, { name: "Naprosyn", forms: "500 mg Tablet, Jel" }, { name: "Aprol", forms: "550 mg Tablet" }] },
+            { ingredient: "Amoksisilin", aliases: ["amoxicillin"], group: "Antibiyotik (Penisilin)", preparations: [{ name: "Augmentin", forms: "1000 mg / 625 mg (Klavulanik asitli)" }, { name: "Klamoks", forms: "1000 mg / 625 mg, Süspansiyon" }, { name: "Amoklavin", forms: "1000 mg / 625 mg, Süspansiyon" }, { name: "Largopen", forms: "500 mg / 1000 mg Tablet" }, { name: "Alfoxil", forms: "500 mg / 1000 mg Tablet" }] },
+            { ingredient: "Azitromisin", aliases: ["azithromycin"], group: "Antibiyotik (Makrolid)", preparations: [{ name: "Azitro", forms: "500 mg Tablet, Süspansiyon" }, { name: "Zitromax", forms: "500 mg Tablet" }, { name: "Azomax", forms: "500 mg Tablet" }] },
+            { ingredient: "Siprofloksasin", aliases: ["ciprofloxacin"], group: "Antibiyotik (Florokinolon)", preparations: [{ name: "Cipro", forms: "500 mg / 750 mg Tablet" }, { name: "Ciproxin", forms: "500 mg Tablet" }, { name: "Sifloks", forms: "500 mg Tablet" }] },
+            { ingredient: "Klaritromisin", aliases: ["clarithromycin"], group: "Antibiyotik (Makrolid)", preparations: [{ name: "Klacid", forms: "500 mg Tablet, Süspansiyon" }, { name: "Macrol", forms: "500 mg Tablet" }, { name: "Klaromin", forms: "500 mg Tablet" }] },
+            { ingredient: "Pantoprazol", aliases: ["pantoprazole"], group: "Mide Koruyucu (PPI)", preparations: [{ name: "Pantpas", forms: "40 mg Enterik Tablet, Flakon" }, { name: "Pulcet", forms: "40 mg Enterik Tablet" }, { name: "Panto", forms: "40 mg Tablet" }, { name: "Protonex", forms: "40 mg Tablet" }, { name: "Pandev", forms: "40 mg Tablet" }] },
+            { ingredient: "Omeprazol", aliases: ["omeprazole"], group: "Mide Koruyucu (PPI)", preparations: [{ name: "Omeprol", forms: "20 mg Kapsül" }, { name: "Demeprazol", forms: "20 mg Kapsül" }, { name: "Losec", forms: "20 mg Kapsül" }] },
+            { ingredient: "Lansoprazol", aliases: ["lansoprazole"], group: "Mide Koruyucu (PPI)", preparations: [{ name: "Lansor", forms: "30 mg Kapsül" }, { name: "Degastrol", forms: "30 mg Kapsül" }, { name: "Aprazol", forms: "30 mg Kapsül" }] },
+            { ingredient: "Esomeprazol", aliases: ["esomeprazole"], group: "Mide Koruyucu (PPI)", preparations: [{ name: "Nexium", forms: "20 mg / 40 mg Tablet, Flakon" }, { name: "Esopro", forms: "40 mg Tablet" }] },
+            { ingredient: "Setirizin", aliases: ["cetirizine"], group: "Antihistaminik", preparations: [{ name: "Zyrtec", forms: "10 mg Tablet, Şurup" }, { name: "Allerset", forms: "10 mg Tablet, Damla" }, { name: "Cetryn", forms: "10 mg Tablet" }] },
+            { ingredient: "Desloratadin", aliases: ["desloratadine"], group: "Antihistaminik", preparations: [{ name: "Aerius", forms: "5 mg Tablet, Şurup" }, { name: "Deloday", forms: "5 mg Tablet, Şurup" }, { name: "Desmont", forms: "5 mg (kombine)" }] },
+            { ingredient: "Metformin", aliases: ["metformine"], group: "Antidiyabetik (Biguanid)", preparations: [{ name: "Glucophage", forms: "500 mg / 850 mg / 1000 mg Tablet" }, { name: "Matofin", forms: "500 mg / 850 mg / 1000 mg Tablet" }, { name: "Glifor", forms: "1000 mg Tablet" }] },
+
+            // Kalp Glikozidleri & İnotroplar
+            { ingredient: "Digoksin", aliases: ["digoxin", "dijital"], group: "Kalp Glikozidi (Pozitif İnotrop)", preparations: [{ name: "Digoxin-Sandoz", forms: "0.25 mg Tablet" }, { name: "Digoksin", forms: "0.5 mg/2 ml Ampul" }] },
+            { ingredient: "Digitoksin", aliases: ["digitoxin"], group: "Kalp Glikozidi", preparations: [{ name: "TR'de aktif ruhsatlı müstahzar yok", forms: "Yurt dışı / klinik referans" }] },
+            { ingredient: "Dopamin", aliases: ["dopamine"], group: "Pozitif İnotrop / Katekolamin", preparations: [{ name: "Dopmin", forms: "200 mg/5 ml Ampul" }, { name: "Dopadren", forms: "200 mg/5 ml Ampul" }] },
+            { ingredient: "Dobutamin", aliases: ["dobutamine"], group: "Pozitif İnotrop (β1 Agonist)", preparations: [{ name: "Dobutrex", forms: "250 mg/20 ml Flakon" }, { name: "Dobutamin", forms: "250 mg/20 ml Flakon" }] },
+            { ingredient: "Milrinon", aliases: ["milrinone"], group: "PDE-3 İnhibitörü (İnotrop)", preparations: [{ name: "Corotrop", forms: "10 mg/10 ml Ampul" }, { name: "Milrinon", forms: "10 mg/10 ml Flakon" }] },
+            { ingredient: "Levosimendan", aliases: ["levosimendan"], group: "Ca2+ Duyarlaştırıcı (İnotrop)", preparations: [{ name: "Simdax", forms: "2.5 mg/ml Konsantre İnfüzyon" }] },
+
+            // Diüretikler
+            { ingredient: "Asetazolamid", aliases: ["acetazolamide"], group: "Karbonik Anhidraz İnhibitörü (Diüretik)", preparations: [{ name: "Diazomid", forms: "250 mg Tablet" }] },
+            { ingredient: "Dorzolamid", aliases: ["dorzolamide"], group: "Karbonik Anhidraz İnhibitörü (Glokom)", preparations: [{ name: "Trusopt", forms: "%2 Göz Damlası" }, { name: "Cosopt", forms: "Göz Damlası (Timolol ile)" }] },
+            { ingredient: "Brinzolamid", aliases: ["brinzolamide"], group: "Karbonik Anhidraz İnhibitörü (Glokom)", preparations: [{ name: "Azopt", forms: "%1 Göz Damlası" }] },
+            { ingredient: "Mannitol", aliases: ["mannitol"], group: "Osmotik Diüretik", preparations: [{ name: "Mannitol %20", forms: "100 ml / 150 ml / 500 ml IV Solüsyon" }] },
+            { ingredient: "Furosemid", aliases: ["furosemide", "lasix"], group: "Loop (Kıvrım) Diüretik", preparations: [{ name: "Lasix", forms: "40 mg Tablet, 20 mg/2 ml Ampul" }, { name: "Desal", forms: "40 mg Tablet, Ampul" }, { name: "Furomid", forms: "40 mg Tablet" }] },
+            { ingredient: "Torsemid", aliases: ["torasemide"], group: "Loop (Kıvrım) Diüretik", preparations: [{ name: "Torem", forms: "5 mg / 10 mg / 20 mg Tablet" }] },
+            { ingredient: "Bumetanid", aliases: ["bumetanide"], group: "Loop (Kıvrım) Diüretik", preparations: [{ name: "TR'de aktif ruhsatlı müstahzar yok", forms: "Yurt dışı (Burinex)" }] },
+            { ingredient: "Hidroklorotiyazid", aliases: ["hydrochlorothiazide", "hctz"], group: "Tiyazid Diüretik", preparations: [{ name: "Moduretic", forms: "50 mg (Amilorid ile kombine)" }, { name: "Co-Diovan / Hyzaar", forms: "ARB + HCTZ kombinasyonları" }] },
+            { ingredient: "Klortalidon", aliases: ["chlorthalidone"], group: "Tiyazid Benzeri Diüretik", preparations: [{ name: "Hygroton", forms: "50 mg Tablet" }, { name: "Tenoretic", forms: "Atenolol ile kombine" }] },
+            { ingredient: "İndapamid", aliases: ["indapamide"], group: "Tiyazid Benzeri Diüretik", preparations: [{ name: "Fludex SR", forms: "1.5 mg Uzatılmış Salımlı Tablet" }, { name: "Flubest", forms: "1.5 mg Tablet" }] },
+            { ingredient: "Spironolakton", aliases: ["spironolactone"], group: "Potasyum Tutucu Diüretik (Aldosteron Antagonisti)", preparations: [{ name: "Aldactone", forms: "25 mg / 100 mg Tablet" }, { name: "Aldactazide", forms: "25 mg / 50 mg (Tiyazid ile)" }] },
+            { ingredient: "Eplerenon", aliases: ["eplerenone"], group: "Potasyum Tutucu Diüretik (Aldosteron Antagonisti)", preparations: [{ name: "Inspra", forms: "25 mg / 50 mg Tablet" }] },
+            { ingredient: "Finerenon", aliases: ["finerenone"], group: "Non-Steroidal Aldosteron Antagonisti", preparations: [{ name: "Kerendia", forms: "10 mg / 20 mg Tablet" }] },
+            { ingredient: "Amilorid", aliases: ["amiloride"], group: "Potasyum Tutucu Diüretik", preparations: [{ name: "Moduretic", forms: "5 mg (HCTZ ile kombine)" }] },
+            { ingredient: "Triamteren", aliases: ["triamterene"], group: "Potasyum Tutucu Diüretik", preparations: [{ name: "Triamteril", forms: "Kapsül (kombinasyonlar)" }] },
+            { ingredient: "Tolvaptan", aliases: ["tolvaptan"], group: "Aquaretik (V2 Antagonisti)", preparations: [{ name: "Samsca", forms: "15 mg / 30 mg Tablet" }, { name: "Jinarc", forms: "Tablet" }] },
+
+            // Alfa-1 Blokerler
+            { ingredient: "Alfuzosin", aliases: ["alfuzosin"], group: "α1 Selektif Bloker (BPH)", preparations: [{ name: "Xatral XL", forms: "10 mg Uzatılmış Salımlı Tablet" }] },
+            { ingredient: "Doksazosin", aliases: ["doxazosin"], group: "α1 Selektif Bloker", preparations: [{ name: "Cardura", forms: "2 mg / 4 mg / 8 mg XL Tablet" }, { name: "Doxacin", forms: "4 mg Tablet" }] },
+            { ingredient: "Terazosin", aliases: ["terazosin"], group: "α1 Selektif Bloker", preparations: [{ name: "Hytrin", forms: "2 mg / 5 mg Tablet" }] },
+            { ingredient: "Tamsulosin", aliases: ["tamsulosin"], group: "α1A Selektif Bloker (BPH)", preparations: [{ name: "Flomax", forms: "0.4 mg Kapsül" }, { name: "Tamsul", forms: "0.4 mg Kapsül" }, { name: "Uromax", forms: "0.4 mg Kapsül" }] },
+            { ingredient: "Urapidil", aliases: ["urapidil"], group: "α1 Bloker (IV Antihipertansif)", preparations: [{ name: "Ebrantil", forms: "25 mg / 50 mg Ampul" }] },
+
+            // Beta Blokerler
+            { ingredient: "Metoprolol", aliases: ["metoprolol"], group: "β1 Selektif Beta Bloker", preparations: [{ name: "Beloc Zok", forms: "25 mg / 50 mg / 100 mg Kontrollü Salım" }, { name: "Beloc", forms: "5 mg Ampul" }, { name: "Saneloc", forms: "50 mg / 100 mg Tablet" }] },
+            { ingredient: "Bisoprolol", aliases: ["bisoprolol"], group: "β1 Selektif Beta Bloker", preparations: [{ name: "Concor", forms: "2.5 mg / 5 mg / 10 mg Tablet" }, { name: "Soprano", forms: "5 mg / 10 mg Tablet" }] },
+            { ingredient: "Nebivolol", aliases: ["nebivolol"], group: "β1 Selektif Beta Bloker (NO Salıcı)", preparations: [{ name: "Vasoxen", forms: "5 mg Tablet" }, { name: "Nexivol", forms: "5 mg Tablet" }, { name: "Nebilet", forms: "5 mg Tablet" }] },
+            { ingredient: "Atenolol", aliases: ["atenolol"], group: "β1 Selektif Beta Bloker", preparations: [{ name: "Tensinor", forms: "50 mg / 100 mg Tablet" }, { name: "Nortan", forms: "50 mg / 100 mg Tablet" }] },
+            { ingredient: "Esmolol", aliases: ["esmolol"], group: "β1 Selektif Beta Bloker (Ultra Kısa Etkili)", preparations: [{ name: "Brevibloc", forms: "10 mg/ml IV Flakon" }] },
+            { ingredient: "Propranolol", aliases: ["propranolol"], group: "Non-Selektif Beta Bloker", preparations: [{ name: "Dideral", forms: "40 mg Tablet" }] },
+            { ingredient: "Karvedilol", aliases: ["carvedilol"], group: "α1 + Non-Selektif Beta Bloker", preparations: [{ name: "Dilatrend", forms: "6.25 mg / 12.5 mg / 25 mg Tablet" }, { name: "Coronıs", forms: "6.25 mg / 12.5 mg / 25 mg Tablet" }] },
+            { ingredient: "Labetalol", aliases: ["labetolol"], group: "α1 + Non-Selektif Beta Bloker", preparations: [{ name: "Trandate", forms: "IV Ampul (sınırlı/yurt dışı)" }] },
+            { ingredient: "Timolol", aliases: ["timolol"], group: "Non-Selektif Beta Bloker (Glokom)", preparations: [{ name: "Timoptic", forms: "%0.5 Göz Damlası" }, { name: "Timoftol", forms: "%0.5 Göz Damlası" }] },
+            { ingredient: "Sotalol", aliases: ["sotalol"], group: "Sınıf 3 Antiaritmik / Beta Bloker", preparations: [{ name: "Talozin", forms: "80 mg / 160 mg Tablet" }] },
+            { ingredient: "Betaksolol", aliases: ["betaxolol"], group: "β1 Selektif Beta Bloker", preparations: [{ name: "Betoptic", forms: "%0.5 Göz Damlası" }] },
+
+            // Santral Etkili Sempatolitikler
+            { ingredient: "Klonidin", aliases: ["clonidine"], group: "Santral α2 Agonist", preparations: [{ name: "Catapres", forms: "TR'de aktif değil (yurt dışı)" }] },
+            { ingredient: "Metildopa", aliases: ["methyldopa"], group: "Santral α2 Agonist (Gebelik HT)", preparations: [{ name: "Alfamet", forms: "250 mg Tablet" }] },
+            { ingredient: "Deksmedetomidin", aliases: ["dexmedetomidine"], group: "Santral α2 Agonist (Sedatif)", preparations: [{ name: "Precedex", forms: "200 mcg/2 ml IV Flakon" }] },
+            { ingredient: "Tizanidin", aliases: ["tizanidine"], group: "Santral α2 Agonist (Myorelaksan)", preparations: [{ name: "Sirdalud", forms: "2 mg / 4 mg Tablet" }] },
+            { ingredient: "Moksonidin", aliases: ["moxonidine"], group: "İmidazolin Reseptör Agonisti", preparations: [{ name: "Physiotens", forms: "0.2 mg / 0.4 mg Tablet" }] },
+            { ingredient: "Rilmenidin", aliases: ["rilmenidine"], group: "İmidazolin Reseptör Agonisti", preparations: [{ name: "Hyperium", forms: "1 mg Tablet" }] },
+            { ingredient: "Brimonidin", aliases: ["brimonidine"], group: "α2 Agonist (Glokom)", preparations: [{ name: "Alphagan P", forms: "%0.15 Göz Damlası" }] },
+
+            // Kalsiyum Kanal Blokerleri
+            { ingredient: "Verapamil", aliases: ["verapamil"], group: "Kalsiyum Kanal Blokeri (Kardiyoselektif)", preparations: [{ name: "Isoptin", forms: "80 mg / 120 mg / 240 mg SR, 5 mg Ampul" }] },
+            { ingredient: "Diltiazem", aliases: ["diltiazem"], group: "Kalsiyum Kanal Blokeri (Kardiyoselektif)", preparations: [{ name: "Diltizem", forms: "60 mg / 90 mg / 120 mg / 240 mg, Ampul" }, { name: "Altiazem", forms: "60 mg / 120 mg Tablet" }] },
+            { ingredient: "Amlodipin", aliases: ["amlodipine"], group: "Kalsiyum Kanal Blokeri (DHP)", preparations: [{ name: "Norvasc", forms: "5 mg / 10 mg Tablet" }, { name: "Amlokard", forms: "5 mg / 10 mg Tablet" }, { name: "Monovas", forms: "5 mg / 10 mg Tablet" }] },
+            { ingredient: "Nifedipin", aliases: ["nifedipine"], group: "Kalsiyum Kanal Blokeri (DHP)", preparations: [{ name: "Adalat Crono", forms: "30 mg / 60 mg Tablet" }, { name: "Nidilat", forms: "10 mg Kapsül" }] },
+            { ingredient: "Nimodipin", aliases: ["nimodipine"], group: "Kalsiyum Kanal Blokeri (DHP)", preparations: [{ name: "Nimotop", forms: "30 mg Tablet, IV Flakon" }] },
+
+            // RAAS İnhibitörleri
+            { ingredient: "Kaptopril", aliases: ["captopril"], group: "ACE İnhibitörü", preparations: [{ name: "Kapril", forms: "25 mg / 50 mg Tablet" }, { name: "Kaptoril", forms: "25 mg / 50 mg Tablet" }] },
+            { ingredient: "Enalapril", aliases: ["enalapril"], group: "ACE İnhibitörü", preparations: [{ name: "Enapril", forms: "5 mg / 10 mg / 20 mg Tablet" }, { name: "Renitec", forms: "5 mg / 20 mg Tablet" }] },
+            { ingredient: "Lizinopril", aliases: ["lisinopril"], group: "ACE İnhibitörü", preparations: [{ name: "Zestril", forms: "5 mg / 10 mg / 20 mg Tablet" }, { name: "Sinopryl", forms: "10 mg / 20 mg Tablet" }] },
+            { ingredient: "Perindopril", aliases: ["perindopril"], group: "ACE İnhibitörü", preparations: [{ name: "Coversyl", forms: "5 mg / 10 mg Tablet" }] },
+            { ingredient: "Ramipril", aliases: ["ramipril"], group: "ACE İnhibitörü", preparations: [{ name: "Delix", forms: "2.5 mg / 5 mg / 10 mg Tablet" }, { name: "Ramipro", forms: "5 mg / 10 mg Tablet" }] },
+            { ingredient: "Trandolapril", aliases: ["trandolapril"], group: "ACE İnhibitörü", preparations: [{ name: "Gopten", forms: "2 mg Kapsül" }] },
+            { ingredient: "Zofenopril", aliases: ["zofenopril"], group: "ACE İnhibitörü", preparations: [{ name: "Zoprotec", forms: "30 mg Tablet" }] },
+            { ingredient: "Losartan", aliases: ["losartan"], group: "ARB (Anjiyotensin Reseptör Blokeri)", preparations: [{ name: "Cozaar", forms: "50 mg / 100 mg Tablet" }, { name: "Eklips", forms: "50 mg / 100 mg Tablet" }] },
+            { ingredient: "Valsartan", aliases: ["valsartan"], group: "ARB", preparations: [{ name: "Diovan", forms: "80 mg / 160 mg / 320 mg Tablet" }, { name: "Cardopan", forms: "80 mg / 160 mg Tablet" }] },
+            { ingredient: "İrbesartan", aliases: ["irbesartan"], group: "ARB", preparations: [{ name: "Karvea", forms: "150 mg / 300 mg Tablet" }, { name: "Aprovel", forms: "150 mg / 300 mg Tablet" }] },
+            { ingredient: "Kandesartan", aliases: ["candesartan"], group: "ARB", preparations: [{ name: "Atacand", forms: "8 mg / 16 mg / 32 mg Tablet" }, { name: "Tansifa", forms: "8 mg / 16 mg Tablet" }] },
+            { ingredient: "Telmisartan", aliases: ["telmisartan"], group: "ARB", preparations: [{ name: "Micardis", forms: "40 mg / 80 mg Tablet" }, { name: "Telmitol", forms: "80 mg Tablet" }] },
+            { ingredient: "Olmesartan", aliases: ["olmesartan"], group: "ARB", preparations: [{ name: "Olmetec", forms: "20 mg / 40 mg Tablet" }] },
+            { ingredient: "Aliskiren", aliases: ["aliskiren"], group: "Direkt Renin İnhibitörü", preparations: [{ name: "Rasilez", forms: "150 mg / 300 mg (TR piyasası sınırlı)" }] },
+
+            // Vazodilatatörler & PDE İnhibitörleri
+            { ingredient: "Minoksidil", aliases: ["minoxidil"], group: "K Kanal Aktivatörü / Vazodilatatör", preparations: [{ name: "Minoxil", forms: "%2 / %5 Topikal Sprey" }, { name: "Rogaine", forms: "Topikal Köpük/Sprey" }] },
+            { ingredient: "Hidralazin", aliases: ["hydralazine"], group: "Direkt Arteriyodilatatör", preparations: [{ name: "Apresoline", forms: "TR'de aktif değil (yurt dışı)" }] },
+            { ingredient: "Sodyum Nitroprussiyat", aliases: ["nitroprusside", "nitroprusiyat"], group: "Vazodilatatör (Hipertansif Kriz)", preparations: [{ name: "Nipruss", forms: "60 mg IV Flakon (hastane)" }] },
+            { ingredient: "Sildenafil", aliases: ["sildenafil"], group: "PDE-5 İnhibitörü", preparations: [{ name: "Viagra", forms: "50 mg / 100 mg Tablet" }, { name: "Revatio", forms: "20 mg Tablet (Pulmoner HT)" }, { name: "Degra", forms: "50 mg / 100 mg Tablet" }] },
+            { ingredient: "Tadalafil", aliases: ["tadalafil"], group: "PDE-5 İnhibitörü", preparations: [{ name: "Cialis", forms: "5 mg / 10 mg / 20 mg Tablet" }, { name: "Lifta", forms: "5 mg / 20 mg Tablet" }] },
+            { ingredient: "Vardenafil", aliases: ["vardenafil"], group: "PDE-5 İnhibitörü", preparations: [{ name: "Levitra", forms: "10 mg / 20 mg Tablet" }] },
+            { ingredient: "Silostazol", aliases: ["cilostazol"], group: "PDE-3 İnhibitörü (Antiagregan/VD)", preparations: [{ name: "Pletal", forms: "50 mg / 100 mg Tablet" }, { name: "Silos", forms: "100 mg Tablet" }] },
+            { ingredient: "Pentoksifilin", aliases: ["pentoxifylline"], group: "Non-Selektif PDE İnhibitörü", preparations: [{ name: "Trental", forms: "400 mg Tablet, 100 mg/5 ml Ampul" }] },
+            { ingredient: "Dipiridamol", aliases: ["dipyridamole"], group: "Non-Selektif PDE İnhibitörü / Antiagregan", preparations: [{ name: "Drisentin", forms: "75 mg Draje" }] },
+            { ingredient: "Alprostadil", aliases: ["alprostadil", "pge1"], group: "PGE1 Analoğu (Vazodilatatör)", preparations: [{ name: "Prostin VR", forms: "500 mcg/ml IV Ampul" }] },
+
+            // Antiaritmikler
+            { ingredient: "Amiodaron", aliases: ["amiodarone"], group: "Sınıf 3 Antiaritmik", preparations: [{ name: "Cordarone", forms: "200 mg Tablet, 150 mg/3 ml Ampul" }] },
+            { ingredient: "Lidokain", aliases: ["lidocaine"], group: "Sınıf 1B Antiaritmik / Lokal Anestezik", preparations: [{ name: "Aritmal", forms: "%2 / %10 Ampul" }, { name: "Jetokain", forms: "Ampul" }] },
+            { ingredient: "Propafenon", aliases: ["propafenone"], group: "Sınıf 1C Antiaritmik", preparations: [{ name: "Rytmonorm", forms: "150 mg / 300 mg Tablet" }] },
+            { ingredient: "Adenozin", aliases: ["adenosine"], group: "Sınıfsız Antiaritmik (SVT)", preparations: [{ name: "Adenocor", forms: "6 mg/2 ml IV Flakon" }] },
+            { ingredient: "Magnezyum Sülfat", aliases: ["magnesium sulfate", "magnezyum"], group: "Sınıfsız Antiaritmik", preparations: [{ name: "Magnezyum Sülfat", forms: "%15 Ampul (IV)" }] },
+            { ingredient: "Fenitoin", aliases: ["phenytoin"], group: "Sınıf 1B Antiaritmik / Antiepileptik", preparations: [{ name: "Epanutin", forms: "100 mg Kapsül, 250 mg Ampul" }] },
+
+            // Antianjinaller
+            { ingredient: "Nitrogliserin", aliases: ["gliseril trinitrat", "gtn", "nitroglycerin"], group: "Organik Nitrat (Antianjinal)", preparations: [{ name: "Nitrolingual", forms: "0.4 mg Sublingual Sprey" }, { name: "Perlinganit", forms: "10 mg/10 ml IV Ampul" }, { name: "Nitroderm TTS", forms: "Transdermal Bant" }] },
+            { ingredient: "İzosorbid Mononitrat", aliases: ["isosorbide mononitrate"], group: "Organik Nitrat (Uzun Etkili)", preparations: [{ name: "Monoket", forms: "20 mg / 40 mg Tablet" }, { name: "İmdur", forms: "60 mg Durules" }] },
+            { ingredient: "İzosorbid Dinitrat", aliases: ["isosorbide dinitrate"], group: "Organik Nitrat", preparations: [{ name: "Isordil", forms: "5 mg Dilaltı, 10 mg Tablet" }] },
+            { ingredient: "İvabradin", aliases: ["ivabradine"], group: "If (Funny) Na Kanal İnhibitörü", preparations: [{ name: "Coralan", forms: "5 mg / 7.5 mg Tablet" }] },
+            { ingredient: "Trimetazidin", aliases: ["trimetazidine"], group: "pFOX İnhibitörü (Antianjinal)", preparations: [{ name: "Vastarel MR", forms: "35 mg Tablet" }] },
+            { ingredient: "Ranolazin", aliases: ["ranolazine"], group: "Geç Na Kanal İnhibitörü", preparations: [{ name: "Ranexa", forms: "375 mg / 500 mg / 750 mg Tablet" }] },
+
+            // Hiperlipidemi İlaçları
+            { ingredient: "Atorvastatin", aliases: ["atorvastatin"], group: "Statin (HMG-CoA Redüktaz İnhibitörü)", preparations: [{ name: "Lipitor", forms: "10 mg / 20 mg / 40 mg / 80 mg Tablet" }, { name: "Ator", forms: "10 mg / 20 mg / 40 mg / 80 mg Tablet" }] },
+            { ingredient: "Rosuvastatin", aliases: ["rosuvastatin"], group: "Statin", preparations: [{ name: "Crestor", forms: "5 mg / 10 mg / 20 mg / 40 mg Tablet" }, { name: "Rosucor", forms: "10 mg / 20 mg Tablet" }] },
+            { ingredient: "Simvastatin", aliases: ["simvastatin"], group: "Statin", preparations: [{ name: "Zocor", forms: "10 mg / 20 mg / 40 mg Tablet" }] },
+            { ingredient: "Pravastatin", aliases: ["pravastatin"], group: "Statin", preparations: [{ name: "Pravachol", forms: "20 mg / 40 mg Tablet" }] },
+            { ingredient: "Pitavastatin", aliases: ["pitavastatin"], group: "Statin", preparations: [{ name: "Alipza", forms: "2 mg / 4 mg Tablet" }] },
+            { ingredient: "Fenofibrat", aliases: ["fenofibrate"], group: "Fibrat (PPAR-α Agonisti)", preparations: [{ name: "Lipanthyl", forms: "200 mg / 267 mg Kapsül" }, { name: "Lipofen", forms: "250 mg Kapsül" }] },
+            { ingredient: "Gemfibrozil", aliases: ["gemfibrozil"], group: "Fibrat", preparations: [{ name: "Lopid", forms: "600 mg Tablet" }] },
+            { ingredient: "Ezetimib", aliases: ["ezetimibe"], group: "Kolesterol Emilim İnhibitörü", preparations: [{ name: "Ezetrol", forms: "10 mg Tablet" }, { name: "Inegy", forms: "Simvastatin ile kombine" }] },
+            { ingredient: "Evolokumab", aliases: ["evolocumab"], group: "PCSK-9 İnhibitörü (mAb)", preparations: [{ name: "Repatha", forms: "140 mg SC Kalem" }] },
+
+            // Antiagreganlar
+            { ingredient: "Asetilsalisilik asit", aliases: ["aspirin", "asa"], group: "Antiagregan (COX İnhibitörü)", preparations: [{ name: "Coraspin", forms: "100 mg / 300 mg Enterik Tablet" }, { name: "Ecopirin", forms: "81 mg / 100 mg / 150 mg Tablet" }, { name: "Aspirin", forms: "100 mg / 500 mg Tablet" }] },
+            { ingredient: "Klopidogrel", aliases: ["clopidogrel"], group: "Antiagregan (P2Y12 Blokeri)", preparations: [{ name: "Plavix", forms: "75 mg Tablet" }, { name: "Pingel", forms: "75 mg Tablet" }, { name: "Klogel", forms: "75 mg Tablet" }] },
+            { ingredient: "Prasugrel", aliases: ["prasugrel"], group: "Antiagregan (P2Y12 Blokeri)", preparations: [{ name: "Effient", forms: "10 mg Tablet" }] },
+            { ingredient: "Tikagrelor", aliases: ["ticagrelor"], group: "Antiagregan (P2Y12 Blokeri)", preparations: [{ name: "Brilinta", forms: "60 mg / 90 mg Tablet" }] },
+            { ingredient: "Tirofiban", aliases: ["tirofiban"], group: "GP IIb/IIIa Blokeri", preparations: [{ name: "Aggrastat", forms: "12.5 mg/50 ml IV Flakon" }] },
+
+            // Antikoagülanlar, Antidotlar, Trombolitikler & Antifibrinolitikler
+            { ingredient: "Heparin", aliases: ["ufh", "unfraksiyone heparin"], group: "Antikoagülan (Parenteral)", preparations: [{ name: "Nevparin", forms: "25000 IU/5 ml Flakon" }, { name: "Vasparin", forms: "25000 IU/5 ml Flakon" }] },
+            { ingredient: "Enoksaparin", aliases: ["enoxaparin", "dmah"], group: "DMAH (Antikoagülan)", preparations: [{ name: "Clexane", forms: "2000 / 4000 / 6000 / 8000 IU SC Enjektör" }, { name: "Oksapar", forms: "4000 / 6000 IU SC Enjektör" }] },
+            { ingredient: "Varfarin", aliases: ["warfarin", "kumadin"], group: "Oral Antikoagülan (Vitamin K Antagonisti)", preparations: [{ name: "Coumadin", forms: "5 mg / 10 mg Tablet" }] },
+            { ingredient: "Dabigatran", aliases: ["dabigatran"], group: "Direkt Trombin (FIIa) İnhibitörü", preparations: [{ name: "Pradaxa", forms: "75 mg / 110 mg / 150 mg Kapsül" }] },
+            { ingredient: "Rivaroksaban", aliases: ["rivaroxaban"], group: "Direkt Faktör Xa İnhibitörü", preparations: [{ name: "Xarelto", forms: "2.5 / 10 / 15 / 20 mg Tablet" }] },
+            { ingredient: "Apiksaban", aliases: ["apixaban"], group: "Direkt Faktör Xa İnhibitörü", preparations: [{ name: "Eliquis", forms: "2.5 mg / 5 mg Tablet" }] },
+            { ingredient: "Edoksaban", aliases: ["edoxaban"], group: "Direkt Faktör Xa İnhibitörü", preparations: [{ name: "Lixiana", forms: "30 mg / 60 mg Tablet" }] },
+            { ingredient: "Fondaparinuks", aliases: ["fondaparinux"], group: "İndirekt Faktör Xa İnhibitörü", preparations: [{ name: "Arixtra", forms: "2.5 mg / 5 mg / 7.5 mg SC Enjektör" }] },
+            { ingredient: "Protamin Sülfat", aliases: ["protamin", "protamine"], group: "Heparin Antidotu", preparations: [{ name: "Protamin-İCN", forms: "50 mg/5 ml IV Ampul" }] },
+            { ingredient: "İdarucizumab", aliases: ["idarucizumab"], group: "Dabigatran Antidotu", preparations: [{ name: "Praxbind", forms: "2.5 g/50 ml IV Flakon" }] },
+            { ingredient: "Alteplaz", aliases: ["t-pa", "alteplase"], group: "Fibrin Spesifik Trombolitik", preparations: [{ name: "Actilyse", forms: "20 mg / 50 mg IV Flakon" }] },
+            { ingredient: "Tenekteplaz", aliases: ["tenecteplase"], group: "Fibrin Spesifik Trombolitik", preparations: [{ name: "Metalyse", forms: "40 mg / 50 mg IV Flakon" }] },
+            { ingredient: "Traneksamik asit", aliases: ["tranexamic acid"], group: "Antifibrinolitik", preparations: [{ name: "Transamine", forms: "250 mg / 500 mg Kapsül, 250 mg Ampul" }] }
+        ];
+
+        /**
+         * Etken maddeye özel kısa özellik ve yan etki bilgileri.
+         */
+        const DRUG_DETAILS = {
+            "Parasetamol": { props: "Merkezi etkili ağrı kesici ve ateş düşürücüdür; antiinflamatuar etkisi zayıftır.", sides: "Yüksek dozda ciddi hepatotoksisite (karaciğer hasarı), nadiren deri döküntüsü." },
+            "İbuprofen": { props: "COX enzimini inhibe ederek ağrı, ateş ve iltihabı azaltan NSAİİ'dir.", sides: "Mide tahrişi/ülser, böbrek fonksiyon bozukluğu, ödem, tansiyon artışı." },
+            "Deksketoprofen": { props: "Hızlı başlangıçlı, güçlü analjezik etkili NSAİİ (S-enantiomer).", sides: "Dispepsi, bulantı, mide kanaması riski, baş dönmesi." },
+            "Diklofenak": { props: "Güçlü antiinflamatuar ve analjezik etkili NSAİİ.", sides: "GİS ülser/kanama, kardiyovasküler risk artışı, karaciğer enzim yükselmesi." },
+            "Naproksen": { props: "Uzun etki süreli NSAİİ; eklem ve kas-iskelet ağrılarında sık kullanılır.", sides: "Mide yanması, bulantı, baş ağrısı, sıvı retansiyonu." },
+            "Amoksisilin": { props: "Geniş spektrumlu bakterisidal penisilin grubu antibiyotik (hücre duvarı sentezi inhibitörü).", sides: "İshal, bulantı, döküntü, alerjik reaksiyon/anafilaksi riski." },
+            "Azitromisin": { props: "Uzun yarı ömürlü, doku penetrasyonu yüksek makrolid antibiyotik.", sides: "İshal, karın ağrısı, QT uzaması, hafif karaciğer enzim artışı." },
+            "Siprofloksasin": { props: "Gram (-) etkinliği güçlü florokinolon antibiyotik (DNA giraz inhibitörü).", sides: "Tendonit/tendon rüptürü, GİS şikayetleri, baş dönmesi, QT uzaması." },
+            "Klaritromisin": { props: "Protein sentezi inhibitörü makrolid antibiyotik (CYP3A4 inhibitörü).", sides: "Ağızda metalik tat, bulantı, ishal, QT uzaması, ilaç etkileşimleri." },
+            "Pantoprazol": { props: "Mide asit salgısını azaltan PPI; klopidogrel ile etkileşimi en düşük PPI'lardandır.", sides: "Baş ağrısı, ishal, uzun kullanımda B12/Mg eksikliği ve kemik kırığı riski." },
+            "Omeprazol": { props: "Güçlü asit baskılayıcı PPI; CYP2C19 inhibisyonu nedeniyle klopidogrel etkinliğini azaltabilir.", sides: "Baş ağrısı, karın ağrısı, ishal, uzun kullanımda hipomagnezemi." },
+            "Lansoprazol": { props: "Hızlı etkili PPI; klopidogrel ile belirgin etkileşime girmez.", sides: "İshal, bulantı, baş ağrısı, uzun kullanımda vitamin/mineral emilim azalması." },
+            "Esomeprazol": { props: "Omeprazolün S-izomeri olan güçlü PPI.", sides: "Baş ağrısı, karın ağrısı, şişkinlik, CYP2C19 etkileşimleri." },
+            "Setirizin": { props: "İkinci kuşak H1 antihistaminik; alerjik rinit ve ürtikerde kullanılır.", sides: "Hafif uyku hali, ağız kuruluğu, yorgunluk." },
+            "Desloratadin": { props: "Sedasyon etkisi çok düşük, uzun etkili H1 antihistaminik.", sides: "Baş ağrısı, ağız kuruluğu, yorgunluk (nadir)." },
+            "Metformin": { props: "Tip 2 diyabette ilk tercih biguanid; karaciğerde glukoz üretimini azaltır.", sides: "Bulantı, ishal, gaz, B12 eksikliği, nadiren laktik asidoz." },
+            "Digoksin": { props: "Na+/K+-ATPaz inhibitörü; pozitif inotrop, negatif kronotrop/dromotrop. Terapötik aralığı dardır.", sides: "GİS intoleransı (ilk bulgu), aritmi (1. derece AV blok, bigemine), sarı-yeşil diskromatopsi." },
+            "Furosemid": { props: "Henle çıkan kalın kolda Na-K-2Cl simport inhibitörü; en güçlü diüretik gruplarından.", sides: "Hipokalemi, hiponatremi, ototoksisite, nefrotoksisite, hiperürisemi, hiperglisemi." },
+            "Spironolakton": { props: "Aldosteron reseptör antagonisti, potasyum tutucu diüretik; KY'de mortaliteyi azaltır.", sides: "Hiperkalemi, metabolik asidoz, erkeklerde ağrılı jinekomasti." },
+            "Amlodipin": { props: "Uzun etkili dihidropiridin kalsiyum kanal blokeri; vasküler selektiftir.", sides: "Ayak bileği (periferik) ödemi, baş ağrısı, flushing, hafif refleks taşikardi." },
+            "Verapamil": { props: "Kardiyoselektif non-DHP kalsiyum kanal blokeri; SVT ve anjinada etkilidir.", sides: "Konstipasyon (en sık), bradikardi, AV blok, negatif inotrop etki." },
+            "Diltiazem": { props: "Kalp ve damar üzerine dengeli etkili non-DHP kalsiyum kanal blokeri.", sides: "Bradikardi, baş dönmesi, periferik ödem, konstipasyon." },
+            "Metoprolol": { props: "β1 selektif (kardiyoselektif) bloker; KY, HT ve anjinada mortaliteyi azaltır.", sides: "Bradikardi, yorgunluk, AV blok, hipotansiyon, yüksek dozda bronkospazm." },
+            "Propranolol": { props: "En lipofilik non-selektif β bloker; migren, tremor, portal HT ve tirotoksikozda kullanılır.", sides: "Bronkospazm, bradikardi, sedasyon/depresyon, hipoglisemi maskelenmesi." },
+            "Karvedilol": { props: "α1 + non-selektif β bloker ve antioksidan özellikli 3. kuşak β bloker.", sides: "Ortostatik hipotansiyon, bradikardi, baş dönmesi, bronkospazm." },
+            "Nebivolol": { props: "En selektif β1 bloker; NO salınımını artırarak vazodilatasyon yapar.", sides: "Bradikardi, baş ağrısı, yorgunluk, baş dönmesi." },
+            "Kaptopril": { props: "Kısa etkili, ön ilaç olmayan ACE inhibitörü.", sides: "Kuru öksürük, anjiyoödem, hiperkalemi, proteinüri, tat alma bozukluğu." },
+            "Ramipril": { props: "Uzun etkili ACE inhibitörü; HT, KY ve nefropatide kullanılır.", sides: "Kuru öksürük, anjiyoödem, hiperkalemi, baş dönmesi (gebelikte kontrendike)." },
+            "Losartan": { props: "AT1 reseptör antagonisti (ARB); öksürük yapmaz.", sides: "Hiperkalemi, baş dönmesi, hipotansiyon (gebelikte kontrendike)." },
+            "Amiodaron": { props: "K kanal blokajı yapan en geniş spektrumlu ve en uzun etkili antiaritmik.", sides: "Pulmoner fibrozis, tiroid bozukluğu, korneal mikrodeposit, mavi cilt diskolorasyonu, QT uzaması." },
+            "Adenozin": { props: "AV düğümü en fazla baskılayan, çok kısa etkili (sn) SVT ilk tercih ilacı.", sides: "Flushing, bronkospazm (astımda kontrendike), geçici AV blok/asistoli." },
+            "Lidokain": { props: "Sınıf 1B Na kanal blokeri; sadece VT acil tedavisinde IV kullanılır.", sides: "Horizontal nistagmus (ilk toksisite bulgusu), parestezi, konvülsiyon." },
+            "Nitrogliserin": { props: "NO açığa çıkararak venodilatasyon yapan kısa etkili organik nitrat.", sides: "Baş ağrısı (en sık), flushing, refleks taşikardi, tolerans, PDE5i ile ciddi hipotansiyon." },
+            "Atorvastatin": { props: "Uzun etkili, güçlü HMG-CoA redüktaz inhibitörü (statin).", sides: "GİS intoleransı, miyalji/rabdomiyoliz, karaciğer enzim artışı (gebelikte kontrendike)." },
+            "Rosuvastatin": { props: "En potent ve en uzun etkili statin; HDL'yi en fazla yükselten statindir.", sides: "Miyalji, rabdomiyoliz (nadir), transaminaz artışı, GİS şikayetleri." },
+            "Asetilsalisilik asit": { props: "Düşük dozda irreversible COX inhibisyonu ile TxA2 sentezini engelleyen antiagregan.", sides: "GİS tahrişi/kanama, kanama eğiliminde artış, kulak çınlaması (yüksek doz)." },
+            "Klopidogrel": { props: "P2Y12 (ADP) reseptör blokeri; CYP2C19 ile aktifleşen ön ilaçtır.", sides: "Kanama, morarma, GİS şikayetleri, nadiren nötropeni." },
+            "Tikagrelor": { props: "Reversible P2Y12 blokeri; adenozin geri alımını da inhibe eder.", sides: "Kanama, adenozine bağlı dispne (nefes darlığı), bradikardi/SA duraksama." },
+            "Heparin": { props: "AT3 üzerinden trombin ve faktör Xa'yı inhibe eden parenteral antikoagülan; gebede güvenlidir.", sides: "Kanama, HIT (trombositopeni), hiperkalemi, osteoporoz (uzun kullanım)." },
+            "Enoksaparin": { props: "Faktör Xa inhibisyonu güçlü düşük molekül ağırlıklı heparin (DMAH).", sides: "Kanama, enjeksiyon yerinde morarma, nadiren HIT ve hiperkalemi." },
+            "Varfarin": { props: "K vitamini bağımlı faktörleri (II, VII, IX, X, Prot C/S) inhibe eder; INR ile takip edilir.", sides: "Kanama, teratojenite (dikumarol sendromu), cilt nekrozu, mavi ayak parmağı sendromu." },
+            "Dabigatran": { props: "Oral direkt trombin (FIIa) inhibitörü; rutin takip gerektirmez.", sides: "Kanama, dispepsi/GİS yakınmaları (antidotu: idarucizumab)." },
+            "Rivaroksaban": { props: "Oral direkt faktör Xa inhibitörü; rutin INR takibi gerektirmez.", sides: "Kanama, anemi, baş dönmesi (şiddetli böbrek yetmezliğinde kontrendike)." },
+            "Apiksaban": { props: "Oral direkt faktör Xa inhibitörü; renal atılımı diğer YOAK'lara göre daha düşüktür.", sides: "Kanama, morarma, bulantı." },
+            "Sildenafil": { props: "PDE-5 inhibitörü; cGMP yıkımını önleyerek NO etkisini artırır (ED ve pulmoner HT).", sides: "Baş ağrısı, flushing, mavi diskromatopsi (PDE-6), nitratlarla kontrendike hipotansiyon." },
+            "Traneksamik asit": { props: "Fibrinolizisi inhibe ederek kanamayı azaltan antifibrinolitik ajan.", sides: "Bulantı, ishal, baş dönmesi, nadiren tromboemboli riski." }
+        };
+
+        /**
+         * DRUG_DETAILS içinde olmayan etken maddeler için ilaç grubuna göre
+         * kısa özellik ve yan etki özeti döndürür.
+         */
+        function getDrugInfo(item) {
+            if (DRUG_DETAILS[item.ingredient]) return DRUG_DETAILS[item.ingredient];
+            const g = normalizeText(item.group);
+            if (g.includes("diuretik") || g.includes("aquaretik")) return { props: "Böbrekten su ve elektrolit atılımını düzenleyen diüretik/aquaretik ajan.", sides: "Elektrolit dengesizliği (K+, Na+, Ca2+), hipotansiyon, baş dönmesi, dehidratasyon." };
+            if (g.includes("beta")) return { props: "Beta adrenerjik reseptör blokeri; kalp hızını ve oksijen tüketimini azaltır.", sides: "Bradikardi, yorgunluk, hipotansiyon, AV blok, non-selektiflerde bronkospazm." };
+            if (g.includes("ace")) return { props: "Anjiyotensin dönüştürücü enzim (ACE) inhibitörü; vazodilatasyon ve kardiyoproteksiyon sağlar.", sides: "Kuru öksürük, anjiyoödem, hiperkalemi, hipotansiyon (gebelikte kontrendike)." };
+            if (g.includes("arb")) return { props: "AT1 reseptör blokeri; bradikinin biriktirmediği için genellikle öksürük yapmaz.", sides: "Hiperkalemi, baş dönmesi, hipotansiyon (gebelikte kontrendike)." };
+            if (g.includes("kalsiyum")) return { props: "Voltaj bağımlı L-tipi kalsiyum kanallarını bloke ederek damar/kalp kasılmasını azaltır.", sides: "Baş ağrısı, flushing, periferik ödem (DHP) veya bradikardi/konstipasyon (non-DHP)." };
+            if (g.includes("statin")) return { props: "HMG-CoA redüktaz inhibitörü; LDL kolesterolü düşürür ve plak stabilizasyonu sağlar.", sides: "Miyalji, karaciğer enzim artışı, GİS intoleransı, nadiren rabdomiyoliz." };
+            if (g.includes("antiaritmik")) return { props: "Kardiyak iyon kanallarını etkileyerek aksiyon potansiyeli ve ileti hızını düzenler.", sides: "Proaritmik etki, bradikardi/AV blok, hipotansiyon, QT uzaması (gruba bağlı)." };
+            if (g.includes("antikoagulan") || g.includes("heparin") || g.includes("trombin") || g.includes("faktor xa")) return { props: "Koagülasyon kaskadını baskılayarak yeni pıhtı oluşumunu önler.", sides: "Kanama riski (en sık), morarma, nadiren trombositopeni ve GİS yakınmaları." };
+            if (g.includes("trombolitik")) return { props: "Plazminojeni plazmine çevirerek oluşmuş fibrini/trombüsü parçalar.", sides: "İntrakraniyal ve sistemik kanama riski, hipotansiyon, alerjik reaksiyonlar." };
+            if (g.includes("antiagregan") || g.includes("p2y12") || g.includes("gpiib")) return { props: "Trombosit agregasyonunu inhibe ederek arteryel tromboz riskini azaltır.", sides: "Kanama ve morarma eğiliminde artış, GİS şikayetleri." };
+            if (g.includes("alfa")) return { props: "α1 reseptör blokajı ile prostat/mesane boynu ve damar düz kaslarını gevşetir.", sides: "Ortostatik hipotansiyon, ilk doz senkopu, baş dönmesi, burun tıkanıklığı." };
+            if (g.includes("nitrat") || g.includes("vazodilat")) return { props: "Damar düz kaslarını gevşeterek preload/afterload ve kan basıncını düşürür.", sides: "Baş ağrısı, flushing, ortostatik hipotansiyon, refleks taşikardi." };
+            if (g.includes("pde")) return { props: "Fosfodiesteraz enzimini inhibe ederek cAMP/cGMP düzeyini ve vazodilatasyonu artırır.", sides: "Baş ağrısı, flushing, hipotansiyon, çarpıntı, GİS rahatsızlığı." };
+            if (g.includes("inotrop")) return { props: "Miyokard kasılma gücünü (pozitif inotropi) artırarak kardiyak outputu yükseltir.", sides: "Aritmi riski, taşikardi, hipotansiyon veya vazokonstrüksiyon (ajandan ajana değişir)." };
+            if (g.includes("antidot")) return { props: "İlgili ilacın toksik veya aşırı etkisini geri çevirmek için kullanılan spesifik antidot/ajan.", sides: "Alerjik reaksiyon, infüzyon ilişkili yan etkiler, hipotansiyon." };
+            return {
+                props: `${item.group} sınıfında yer alan farmakolojik etken madde.`,
+                sides: "Uygulama yoluna ve doza bağlı olarak GİS yakınmaları, baş dönmesi, alerjik reaksiyon veya hedef organa özgü yan etkiler görülebilir."
+            };
+        }
+
+        /**
+         * İki metin arasındaki Levenshtein (düzenleme) mesafesini hesaplar.
+         */
+        function levenshteinDistance(a, b) {
+            const m = a.length;
+            const n = b.length;
+            if (m === 0) return n;
+            if (n === 0) return m;
+
+            const dp = Array.from({ length: m + 1 }, () => new Array(n + 1).fill(0));
+            for (let i = 0; i <= m; i++) dp[i][0] = i;
+            for (let j = 0; j <= n; j++) dp[0][j] = j;
+
+            for (let i = 1; i <= m; i++) {
+                for (let j = 1; j <= n; j++) {
+                    const cost = a[i - 1] === b[j - 1] ? 0 : 1;
+                    dp[i][j] = Math.min(dp[i - 1][j] + 1, dp[i][j - 1] + 1, dp[i - 1][j - 1] + cost);
+                }
+            }
+            return dp[m][n];
+        }
+
+        /**
+         * Tam/kısmi eşleşme bulunamadığında en yakın etken maddeyi döndürür.
+         */
+        function findClosestMatch(query) {
+            const normQuery = normalizeText(query);
+            if (normQuery.length < 3) return null;
+
+            let bestItem = null;
+            let bestScore = Infinity;
+
+            TR_DRUG_DATABASE.forEach(item => {
+                const candidates = [item.ingredient, ...item.aliases];
+                candidates.forEach(cand => {
+                    const normCand = normalizeText(cand);
+                    if (!normCand) return;
+                    const dist = levenshteinDistance(normQuery, normCand);
+                    const ratio = dist / Math.max(normQuery.length, normCand.length);
+                    if (ratio <= 0.45 && dist < bestScore) {
+                        bestScore = dist;
+                        bestItem = item;
+                    }
+                });
+            });
+
+            return bestItem;
+        }
+
+        /**
+         * Yerel veritabanında etken madde veya takma ad araması yapar.
+         */
+        function searchLocalDatabase(query) {
+            const normQuery = normalizeText(query);
+            if (!normQuery) return [];
+
+            return TR_DRUG_DATABASE.filter(item => {
+                const normName = normalizeText(item.ingredient);
+                if (normName.includes(normQuery) || normQuery.includes(normName)) return true;
+                return item.aliases.some(alias => {
+                    const normAlias = normalizeText(alias);
+                    return normAlias.includes(normQuery) || normQuery.includes(normAlias);
+                });
+            });
+        }
+
+        /**
+         * Son arananları localStorage üzerinden okur ve kaydeder.
+         */
+        const RECENT_STORAGE_KEY = "tr_ilac_son_arananlar_v1";
+        const MAX_RECENT = 6;
+
+        function getRecentSearches() {
+            try {
+                const raw = localStorage.getItem(RECENT_STORAGE_KEY);
+                const parsed = raw ? JSON.parse(raw) : [];
+                return Array.isArray(parsed) ? parsed : [];
+            } catch (e) {
+                return [];
+            }
+        }
+
+        function saveRecentSearch(term) {
+            const clean = String(term || "").trim();
+            if (!clean) return;
+            try {
+                const current = getRecentSearches().filter(t => normalizeText(t) !== normalizeText(clean));
+                current.unshift(clean);
+                localStorage.setItem(RECENT_STORAGE_KEY, JSON.stringify(current.slice(0, MAX_RECENT)));
+            } catch (e) {
+                // Depolama kısıtında sessizce devam et
+            }
+            renderRecentSearches();
+        }
+
+        function renderRecentSearches() {
+            const container = document.getElementById("recentSearches");
+            if (!container) return;
+
+            const recent = getRecentSearches();
+            if (recent.length === 0) {
+                container.innerHTML = `<span class="text-xs text-neutral-400">Henüz arama yapılmadı.</span>`;
+                return;
+            }
+
+            container.innerHTML = recent.map(term => `
+                <button
+                    type="button"
+                    data-query="${escapeHtml(term)}"
+                    class="recent-btn text-xs px-2.5 py-1.5 border border-neutral-300 rounded-md hover:border-black hover:bg-black hover:text-white transition-colors cursor-pointer"
+                >${escapeHtml(term)}</button>
+            `).join("");
+        }
+
+        /**
+         * Dış web arama bağlantılarını üretir.
+         */
+        function buildExternalLinksHtml(query) {
+            const encoded = encodeURIComponent(query);
+            const googleUrl = `https://www.google.com/search?q=${encoded}+etken+madde+ilac+turkiye+preparat`;
+            const ilacUrl = `https://www.google.com/search?q=site:ilacprospektus.com+${encoded}`;
+            const rxUrl = `https://www.google.com/search?q=site:ilacabak.com+${encoded}`;
+
+            return `
+                <div class="border border-neutral-200 rounded-lg p-4 sm:p-5 bg-neutral-50 fade-in">
+                    <h3 class="text-xs font-bold uppercase tracking-wider text-neutral-700 mb-3">Doğrudan Web'de Ara</h3>
+                    <div class="flex flex-wrap gap-2">
+                        <a href="${googleUrl}" target="_blank" rel="noopener noreferrer"
+                           class="inline-flex items-center gap-1.5 text-xs sm:text-sm font-medium bg-white border border-black px-3.5 py-2 rounded-md hover:bg-black hover:text-white transition-colors">
+                            Google'da Ara ↗
+                        </a>
+                        <a href="${ilacUrl}" target="_blank" rel="noopener noreferrer"
+                           class="inline-flex items-center gap-1.5 text-xs sm:text-sm font-medium bg-white border border-neutral-400 px-3.5 py-2 rounded-md hover:border-black hover:bg-black hover:text-white transition-colors">
+                            İlaçProspektüs ↗
+                        </a>
+                        <a href="${rxUrl}" target="_blank" rel="noopener noreferrer"
+                           class="inline-flex items-center gap-1.5 text-xs sm:text-sm font-medium bg-white border border-neutral-400 px-3.5 py-2 rounded-md hover:border-black hover:bg-black hover:text-white transition-colors">
+                            İlacabak ↗
+                        </a>
+                    </div>
+                </div>
+            `;
+        }
+
+        function showStatus(message, isError = false) {
+            const statusArea = document.getElementById("statusArea");
+            statusArea.className = `mt-6 px-4 py-3 rounded-lg text-sm border fade-in ${
+                isError ? "border-black bg-black text-white" : "border-neutral-300 bg-neutral-50 text-black"
+            }`;
+            statusArea.textContent = message;
+            statusArea.classList.remove("hidden");
+        }
+
+        function clearStatus() {
+            const statusArea = document.getElementById("statusArea");
+            statusArea.classList.add("hidden");
+            statusArea.textContent = "";
+        }
+
+        /**
+         * Ana arama işlevi: Yerel TR veritabanı + yazım hatası düzeltme (en yakın kelime).
+         */
+        function performSearch(rawQuery) {
+            const query = (rawQuery || "").trim();
+            const resultsArea = document.getElementById("resultsArea");
+
+            if (!query) {
+                showStatus("Lütfen aramak için bir etken madde adı yazın.", true);
+                return;
+            }
+
+            clearStatus();
+
+            let localMatches = searchLocalDatabase(query);
+            let correctedFrom = null;
+
+            if (localMatches.length === 0) {
+                const closest = findClosestMatch(query);
+                if (closest) {
+                    localMatches = [closest];
+                    correctedFrom = query;
+                }
+            }
+
+            const finalTerm = correctedFrom && localMatches[0] ? localMatches[0].ingredient : query;
+            saveRecentSearch(finalTerm);
+
+            let html = "";
+
+            if (correctedFrom && localMatches.length > 0) {
+                html += `
+                    <div class="border border-neutral-300 bg-neutral-50 rounded-lg px-4 py-3 text-sm text-neutral-800 fade-in">
+                        <span class="font-semibold text-black">"${escapeHtml(correctedFrom)}"</span> yerine en yakın eşleşme olan
+                        <span class="font-semibold text-black">${escapeHtml(localMatches[0].ingredient)}</span> gösteriliyor.
+                    </div>
+                `;
+            }
+
+            if (localMatches.length > 0) {
+                localMatches.forEach(item => {
+                    const info = getDrugInfo(item);
+                    const rows = item.preparations.map(prep => `
+                        <li class="py-3 border-b border-neutral-200 last:border-b-0 flex flex-col sm:flex-row sm:items-center justify-between gap-1">
+                            <span class="font-semibold text-base text-black">${escapeHtml(prep.name)}</span>
+                            <span class="text-xs sm:text-sm text-neutral-600">${escapeHtml(prep.forms)}</span>
+                        </li>
+                    `).join("");
+
+                    html += `
+                        <article class="mono-border rounded-lg overflow-hidden bg-white fade-in">
+                            <div class="bg-black text-white px-4 sm:px-5 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-1">
+                                <h2 class="text-lg font-bold tracking-tight">${escapeHtml(item.ingredient)}</h2>
+                                <span class="text-xs font-medium text-neutral-300">${escapeHtml(item.group)}</span>
+                            </div>
+                            <div class="px-4 sm:px-5 py-2">
+                                <p class="text-xs font-semibold uppercase tracking-wider text-neutral-500 pt-2 pb-1">
+                                    Türkiye'deki Başlıca Preparatlar (${item.preparations.length})
+                                </p>
+                                <ul>${rows}</ul>
+                            </div>
+                            <div class="px-4 sm:px-5 py-3.5 bg-neutral-50 border-t border-neutral-200 space-y-2">
+                                <p class="text-xs font-bold uppercase tracking-wider text-neutral-700">Özellikler ve Yan Etkiler</p>
+                                <p class="text-xs sm:text-sm text-neutral-800"><span class="font-semibold text-black">Özellikler:</span> ${escapeHtml(info.props)}</p>
+                                <p class="text-xs sm:text-sm text-neutral-800"><span class="font-semibold text-black">Yan Etkiler:</span> ${escapeHtml(info.sides)}</p>
+                            </div>
+                        </article>
+                    `;
+                });
+            } else {
+                html += `
+                    <div class="mono-border rounded-lg p-5 bg-white fade-in">
+                        <p class="font-semibold text-base">"${escapeHtml(query)}" yerel preparat listesinde bulunamadı.</p>
+                        <p class="text-sm text-neutral-600 mt-1">Aşağıdaki bağlantılarla güncel sonuçları kontrol edebilirsiniz.</p>
+                    </div>
+                `;
+            }
+
+            html += buildExternalLinksHtml(finalTerm);
+            resultsArea.innerHTML = html;
+        }
+
+        // Olay Dinleyicileri
+        document.getElementById("searchForm").addEventListener("submit", function (e) {
+            e.preventDefault();
+            performSearch(document.getElementById("searchInput").value);
+        });
+
+        document.getElementById("recentSearches").addEventListener("click", function (e) {
+            const btn = e.target.closest(".recent-btn");
+            if (!btn) return;
+            const query = btn.getAttribute("data-query");
+            document.getElementById("searchInput").value = query;
+            performSearch(query);
+        });
+
+        window.addEventListener("DOMContentLoaded", function () {
+            const countEl = document.getElementById("dbCountInfo");
+            if (countEl) {
+                countEl.textContent = `Yerel veritabanında toplam ${TR_DRUG_DATABASE.length} etken madde indekslendi.`;
+            }
+            renderRecentSearches();
+        });
+    </script>
+</body>
+</html>
